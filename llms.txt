@@ -1,0 +1,20 @@
+# kohaku-private-agent-stack
+
+End-to-end reference stack for private AI agent payments: HTTP 402 stealth challenge, atomic ERC-5564 payment, 2-server XOR-PIR receipt discovery, immutable IInnocenceVerifier check, and sponsored 0-ETH EIP-7702 sweep.
+
+## Commands
+
+- cd protocol && npm ci
+- cd protocol && forge build
+- cd protocol && forge test -vv
+- cd protocol && npm test
+
+## Contracts
+
+- protocol/contracts/src/PrivateAgentStack.sol
+- protocol/contracts/src/interfaces/IInnocenceVerifier.sol
+- protocol/contracts/src/verifiers/KeccakStatementInnocenceVerifier.sol
+
+## Limits
+
+Unaudited local reference build. EIP-7702 delegation is simulated via vm.etch / anvil_setCode; PIR runs in process assuming non-colluding servers; nothing is deployed on mainnet.
