@@ -1,0 +1,22 @@
+{
+  "name": "kohaku-private-agent-stack-protocol",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test": "forge build && tsx --test sdk/test/*.test.ts",
+    "test:contracts": "forge test -vv",
+    "demo": "forge build && tsx sdk/src/demo.ts"
+  },
+  "dependencies": {
+    "@noble/curves": "1.9.8",
+    "@noble/hashes": "1.8.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3"
+  }
+}

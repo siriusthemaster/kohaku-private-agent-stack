@@ -1,0 +1,31 @@
+# kohaku-private-agent-stack protocol layer
+
+> Local reference stack for private HTTP 402 agent payments to ERC-5564 stealth addresses, 2-server XOR-PIR receipt discovery, clean-funds checks through IInnocenceVerifier, and sponsored 0-ETH EIP-7702 sweeps.
+
+## Build and test
+
+- npm ci
+- forge build
+- forge test -vv
+- npm test
+- npm run demo
+
+## Contracts
+
+- contracts/src/PrivateAgentStack.sol: payNative, payERC20, sweep7702, statementOf, nullifierOf, isEoaOr7702Delegated, delegationTarget
+- contracts/src/interfaces/IInnocenceVerifier.sol: verify(bytes proof, uint256[5] pubSignals)
+- contracts/src/verifiers/KeccakStatementInnocenceVerifier.sol: Keccak-256 statement inclusion verifier
+
+## TypeScript
+
+- sdk/src/challenge.ts: HTTP 402 challenge encode/decode
+- sdk/src/stealth.ts: ERC-5564 scheme 1 derivation and checking
+- sdk/src/pir.ts: 2-server XOR-PIR buckets, servers, client, full scan
+- sdk/src/innocence.ts: statement tree and EIP-712 sweep signatures
+- sdk/src/e2e.ts: anvil end-to-end runner
+
+## Limits
+
+- The bundled verifier is transparent inclusion, not zero knowledge.
+- Delegation is simulated by writing the 0xef0100 designator.
+- PIR privacy assumes non-colluding servers.
