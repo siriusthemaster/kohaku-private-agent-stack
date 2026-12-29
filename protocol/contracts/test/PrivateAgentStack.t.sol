@@ -104,14 +104,18 @@ contract PrivateAgentStackTest is Test {
         return new PrivateAgentStack(IInnocenceVerifier(address(v)), STATE_ROOT, ASP_ROOT);
     }
 
-    /// @dev Fresh stack whose verifier commits to the statement of auth on that stack.
+    /// @dev Fresh stack whose verifier commits to the statement of auth on that stack. The
+    ///      statement binds the stack and verifier addresses, so the verifier address is predicted
+    ///      and the stack's own statementOf fixes the tree before the verifier is deployed.
     function _stackFor(PrivateAgentStack.SweepAuthorization memory auth) internal returns (bytes memory proof) {
-        PrivateAgentStack probe = _deployStack(keccak256("probe"));
-        uint256[5] memory s = probe.statementOf(auth);
+        address predicted = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 1);
+        stack = new PrivateAgentStack(IInnocenceVerifier(predicted), STATE_ROOT, ASP_ROOT);
+        uint256[5] memory s = stack.statementOf(auth);
         bytes32 root;
         (root, proof) = StmtTree.rootAndProof(s);
-        stack = _deployStack(root);
-        assertEq(uint256(stack.contextHashOf(auth)), s[4], "context independent of implementation");
+        KeccakStatementInnocenceVerifier v = new KeccakStatementInnocenceVerifier(root, DEPTH);
+        assertEq(address(v), predicted, "verifier address prediction");
+        assertEq(uint256(stack.contextHashOf(auth)), s[4], "context word matches contextHashOf");
     }
 
     function _auth(address a, uint256 amount, uint256 fee)

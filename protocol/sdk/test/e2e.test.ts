@@ -51,3 +51,12 @@ test("e2e: retry with payment proof returns 200 and replay is rejected", () => {
   assert.equal(result.finalStatus, 200);
   assert.equal(result.replayStatus, 402);
 });
+
+test("e2e: replay with a case variant of the used proof is rejected", () => {
+  assert.equal(result.caseReplayStatus, 402);
+});
+
+test("e2e: the public stealth address alone, or with another requestId, is not a payment proof", () => {
+  assert.equal(result.stealthOnlyProofStatus, 402);
+  assert.equal(result.wrongRequestProofStatus, 402);
+});

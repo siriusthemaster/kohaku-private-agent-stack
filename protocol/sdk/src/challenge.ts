@@ -16,6 +16,7 @@ import { decodeMetaAddress } from "./stealth.ts";
 export const CHALLENGE_HEADER = "payment-required";
 export const PROOF_HEADER = "x-payment-proof";
 export const SCHEME = "exact-stealth";
+export const UINT256_MAX = (1n << 256n) - 1n;
 export const NATIVE_ASSET = "0x0000000000000000000000000000000000000000" as Hex;
 
 export type PaymentChallenge = {
@@ -65,7 +66,9 @@ export function validateChallenge(c: unknown): asserts c is PaymentChallenge {
   decodeMetaAddress(o.stealthMetaAddress);
   if (typeof o.chainId !== "number" || !Number.isSafeInteger(o.chainId) || o.chainId <= 0) throw new Error("challenge: bad chainId");
   if (typeof o.asset !== "string" || !/^0x[0-9a-f]{40}$/.test(o.asset)) throw new Error("challenge: bad asset");
-  if (typeof o.amount !== "string" || !/^[1-9][0-9]{0,77}$/.test(o.amount)) throw new Error("challenge: bad amount");
+  if (typeof o.amount !== "string" || !/^[1-9][0-9]{0,77}$/.test(o.amount) || BigInt(o.amount) > UINT256_MAX) {
+    throw new Error("challenge: bad amount");
+  }
   if (typeof o.expiry !== "number" || !Number.isSafeInteger(o.expiry) || o.expiry <= 0) throw new Error("challenge: bad expiry");
   if (typeof o.settlement !== "string" || !/^0x[0-9a-f]{40}$/.test(o.settlement)) throw new Error("challenge: bad settlement");
 }

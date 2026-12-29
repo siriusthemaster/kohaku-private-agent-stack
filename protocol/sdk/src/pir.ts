@@ -84,10 +84,18 @@ export function encodeRecord(r: PirRecord): Uint8Array {
   return out;
 }
 
+/**
+ * Decodes one reconstructed bucket. The 4-byte record count header is bounded by the number of
+ * records that fit in the bucket, so a malformed or altered header cannot drive the loop past
+ * the bucket bytes.
+ */
 export function decodeBucket(bucket: Uint8Array): PirRecord[] {
-  const cap = getUint(bucket, 0, 4);
+  if (bucket.length < 4) throw new Error("pir: bucket shorter than its header");
+  const count = Number(getUint(bucket, 0, 4));
+  const capacity = Math.floor((bucket.length - 4) / RECORD_SIZE);
+  if (count > capacity) throw new Error("pir: record count " + count + " exceeds bucket capacity " + capacity);
   const out: PirRecord[] = [];
-  for (let i = 0; i < Number(cap); i++) {
+  for (let i = 0; i < count; i++) {
     const rec = bucket.slice(4 + i * RECORD_SIZE, 4 + (i + 1) * RECORD_SIZE);
     if (rec[0] !== 1) continue;
     out.push({

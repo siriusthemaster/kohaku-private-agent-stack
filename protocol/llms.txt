@@ -22,6 +22,7 @@
 - sdk/src/stealth.ts: ERC-5564 scheme 1 derivation and checking
 - sdk/src/pir.ts: 2-server XOR-PIR buckets, servers, client, full scan
 - sdk/src/innocence.ts: statement tree and EIP-712 sweep signatures
+- sdk/src/ledger.ts: provider payment ledger for the HTTP 402 demo service
 - sdk/src/e2e.ts: anvil end-to-end runner
 
 ## Limits

@@ -16,11 +16,16 @@ import {IInnocenceVerifier} from "../interfaces/IInnocenceVerifier.sol";
 ///      Leaf: keccak256(abi.encodePacked(0x00, STATEMENT_DOMAIN, s0, s1, s2, s3, s4))
 ///      Node: keccak256(abi.encodePacked(0x01, left, right))
 ///      Proof: 32 + 32 * TREE_DEPTH bytes = leaf index || siblings from the leaf upward.
+///      Statement words must be canonical BN254 scalar field elements, as for a SNARK verifier
+///      behind the same interface, so a word w and its alias w + r are never both accepted.
 contract KeccakStatementInnocenceVerifier is IInnocenceVerifier {
     bytes1 public constant LEAF_DOMAIN = 0x00;
     bytes1 public constant NODE_DOMAIN = 0x01;
     bytes32 public constant STATEMENT_DOMAIN = keccak256("KeccakStatementInnocenceVerifier.statement.v1");
     uint256 public constant MAX_TREE_DEPTH = 32;
+    /// @notice BN254 scalar field modulus. Statement words at or above it are rejected.
+    uint256 public constant SNARK_SCALAR_FIELD =
+        21888242871839275222246405745257275088548364400416034343698204186575808495617;
 
     bytes32 public immutable STATEMENT_ROOT;
     uint256 public immutable TREE_DEPTH;
@@ -49,6 +54,9 @@ contract KeccakStatementInnocenceVerifier is IInnocenceVerifier {
         if (proof.length != 32 + 32 * depth) return false;
         uint256 index = uint256(bytes32(proof[0:32]));
         if (index >= (1 << depth)) return false;
+        for (uint256 j = 0; j < 5; ++j) {
+            if (pubSignals[j] >= SNARK_SCALAR_FIELD) return false;
+        }
 
         bytes32 node = _hashStatement(pubSignals);
         for (uint256 i = 0; i < depth; ++i) {

@@ -11,10 +11,20 @@ import { sweepTupleWords, word, type SweepAuth } from "./abi.ts";
 
 const k = (...parts: Uint8Array[]) => keccak_256(concatBytes(...parts));
 const STATEMENT_DOMAIN = keccak_256(utf8("KeccakStatementInnocenceVerifier.statement.v1"));
-const CONTEXT_DOMAIN = keccak_256(utf8("PrivateAgentStack.context.v1"));
+const CONTEXT_DOMAIN = keccak_256(utf8("PrivateAgentStack.context.v2"));
 const NULLIFIER_DOMAIN = keccak_256(utf8("PrivateAgentStack.nullifier.v1"));
 
 const w = (v: bigint | string) => hexToBytes("0x" + word(v));
+
+/** BN254 scalar field modulus. Every statement word is a canonical element below it. */
+export const SNARK_SCALAR_FIELD = 21888242871839275222246405745257275088548364400416034343698204186575808495617n;
+
+const toField = (h: Uint8Array): bigint => BigInt(bytesToHex(h)) % SNARK_SCALAR_FIELD;
+
+function requireField(name: string, v: bigint): bigint {
+  if (v < 0n || v >= SNARK_SCALAR_FIELD) throw new Error(name + " is not a canonical BN254 scalar field element");
+  return v;
+}
 
 export function statementLeaf(s: bigint[]): Uint8Array {
   if (s.length !== 5) throw new Error("statement must have 5 fields");
@@ -51,20 +61,42 @@ export function statementProof(levels: Uint8Array[][], index: number): Hex {
   return ("0x" + proof) as Hex;
 }
 
+/** Mirrors PrivateAgentStack.nullifierOf: keccak256(domain, stealth, requestId) mod r. */
 export function nullifierOf(stealth: Hex, requestId: Hex): bigint {
-  return BigInt(bytesToHex(k(NULLIFIER_DOMAIN, hexToBytes(stealth), hexToBytes(requestId))));
+  return toField(k(NULLIFIER_DOMAIN, hexToBytes(stealth), hexToBytes(requestId)));
 }
 
-export function contextHashOf(chainId: number, a: SweepAuth): bigint {
-  return BigInt(
-    bytesToHex(
-      k(CONTEXT_DOMAIN, w(BigInt(chainId)), w(a.stealth), w(a.asset), w(a.treasury), w(a.sponsor), w(a.fee), w(a.nonce)),
+/**
+ * Mirrors PrivateAgentStack.contextHashOf. Binds the chain id, the implementation address and
+ * the verifier address of the deployment, so a statement made for one deployment never matches
+ * another deployment's statement.
+ */
+export function contextHashOf(chainId: number, implementation: Hex, verifier: Hex, a: SweepAuth): bigint {
+  return toField(
+    k(
+      CONTEXT_DOMAIN,
+      w(BigInt(chainId)),
+      w(implementation),
+      w(verifier),
+      w(a.stealth),
+      w(a.asset),
+      w(a.treasury),
+      w(a.sponsor),
+      w(a.fee),
+      w(a.nonce),
     ),
   );
 }
 
-export function statementOf(chainId: number, stateRoot: bigint, aspRoot: bigint, a: SweepAuth): bigint[] {
-  return [stateRoot, aspRoot, nullifierOf(a.stealth, a.requestId), a.amount, contextHashOf(chainId, a)];
+/** Mirrors PrivateAgentStack.statementOf. Throws if a root or the amount is not a canonical field element. */
+export function statementOf(chainId: number, implementation: Hex, verifier: Hex, stateRoot: bigint, aspRoot: bigint, a: SweepAuth): bigint[] {
+  return [
+    requireField("stateRoot", stateRoot),
+    requireField("aspRoot", aspRoot),
+    nullifierOf(a.stealth, a.requestId),
+    requireField("amount", a.amount),
+    contextHashOf(chainId, implementation, verifier, a),
+  ];
 }
 
 export function sweepDigest(chainId: number, implementation: Hex, a: SweepAuth): Uint8Array {

@@ -8,7 +8,9 @@
  *   4. Agent B builds the innocence inclusion proof, signs the sweep with the one-time stealth
  *      key, and a sponsor submits the EIP-7702 delegated sweep. Agent B's stealth account
  *      never needs ETH for gas.
- *   5. Agent A retries the request with the payment proof and receives 200.
+ *   5. Agent A retries the request with a payment proof naming the stealth address and the
+ *      requestId. Agent B accepts it once, only if it observed a StealthPayment of at least the
+ *      challenged amount for that requestId at that stealth address.
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
@@ -19,7 +21,8 @@ import { bytesToHex, hexToBytes, type Hex } from "./bytes.ts";
 import { buildChallenge, CHALLENGE_HEADER, decodeChallengeHeader, encodeChallengeHeader, PROOF_HEADER, type PaymentChallenge } from "./challenge.ts";
 import { checkAnnouncement, decodeMetaAddress, deriveStealthAddress, encodeMetaAddress, metaOf, providerKeysFromSeed, scalarFromLabel, type ProviderKeys } from "./stealth.ts";
 import { buildBuckets, scanReceiptsPir, XorPirServer, type PirRecord } from "./pir.ts";
-import { encodeCall, encodeSweep, encodeTupleCall, decodeWords, type SweepAuth } from "./abi.ts";
+import { createAddress, encodeCall, encodeSweep, encodeTupleCall, decodeWords, type SweepAuth } from "./abi.ts";
+import { encodePaymentProof, PaymentLedger } from "./ledger.ts";
 import { rpc, waitReceipt, type Log } from "./rpc.ts";
 import { buildStatementTree, statementLeaf, statementOf, statementProof, signSweep } from "./innocence.ts";
 
@@ -42,6 +45,9 @@ export type E2EResult = {
   singleServerMasks: number;
   finalStatus: number;
   replayStatus: number;
+  caseReplayStatus: number;
+  stealthOnlyProofStatus: number;
+  wrongRequestProofStatus: number;
   treasuryBalance: bigint;
   sponsorBalanceBefore: bigint;
   sponsorBalanceAfter: bigint;
@@ -131,7 +137,12 @@ export async function runE2E(opts: { root: string; port: number; log?: boolean }
     deadline,
     requestId,
   };
-  const statement = statementOf(CHAIN_ID, STATE_ROOT, ASP_ROOT, auth);
+  // The statement binds the stack and verifier addresses. The stack is deployed first with the
+  // predicted verifier address, then the verifier with the statement root.
+  const deployNonce = BigInt(await rpc<Hex>(url, "eth_getTransactionCount", [agentA, "latest"]));
+  const predictedStack = createAddress(agentA, deployNonce);
+  const predictedVerifier = createAddress(agentA, deployNonce + 1n);
+  const statement = statementOf(CHAIN_ID, predictedStack, predictedVerifier, STATE_ROOT, ASP_ROOT, auth);
   const decoys = [1n, 2n, 3n].map((i) => statementLeaf([STATE_ROOT, ASP_ROOT, i, i, i]));
   const levels = buildStatementTree([statementLeaf(statement), ...decoys], TREE_DEPTH);
   const statementRoot = bytesToHex(levels[TREE_DEPTH]![0]!);
@@ -141,15 +152,15 @@ export async function runE2E(opts: { root: string; port: number; log?: boolean }
   const vArt = artifact(opts.root, "KeccakStatementInnocenceVerifier");
   const sArt = artifact(opts.root, "PrivateAgentStack");
   const word = (v: bigint | string) => (typeof v === "string" ? v.slice(2) : v.toString(16)).padStart(64, "0");
+  const sRcpt = await send(url, agentA, { input: sArt.bytecode + word(predictedVerifier) + word(STATE_ROOT) + word(ASP_ROOT) });
+  const stack = (sRcpt as unknown as { contractAddress: Hex }).contractAddress.toLowerCase() as Hex;
   const vRcpt = await send(url, agentA, { input: vArt.bytecode + statementRoot.slice(2) + word(BigInt(TREE_DEPTH)) });
   const verifier = (vRcpt as unknown as { contractAddress: Hex }).contractAddress.toLowerCase() as Hex;
-  const sRcpt = await send(url, agentA, { input: sArt.bytecode + word(verifier) + word(STATE_ROOT) + word(ASP_ROOT) });
-  const stack = (sRcpt as unknown as { contractAddress: Hex }).contractAddress.toLowerCase() as Hex;
+  if (stack !== predictedStack || verifier !== predictedVerifier) throw new Error("deployment address prediction");
   log("verifier", verifier, "stack", stack);
 
   // ---- Agent B HTTP service
-  const paid = new Set<string>();
-  const usedProofs = new Set<string>();
+  const ledger = new PaymentLedger();
   const announcements: { stealthAddress: Hex; announcementPubKey: Hex; viewTag: number; blockNumber: number; requestId: Hex }[] = [];
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const resource = req.url ?? "/";
@@ -165,23 +176,19 @@ export async function runE2E(opts: { root: string; port: number; log?: boolean }
         settlement: stack,
         requestId,
       });
+      ledger.issue(c);
       res.writeHead(402, { [CHALLENGE_HEADER]: encodeChallengeHeader(c), "content-type": "application/json" });
       res.end(JSON.stringify({ error: "payment required" }));
       return;
     }
-    if (usedProofs.has(proof)) {
-      res.writeHead(402, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: "payment proof already used" }));
-      return;
-    }
-    if (paid.has(proof.toLowerCase())) {
-      usedProofs.add(proof);
+    const r = ledger.redeem(proof);
+    if (r.ok) {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ result: "inference output" }));
       return;
     }
     res.writeHead(402, { "content-type": "application/json" });
-    res.end(JSON.stringify({ error: "payment not found" }));
+    res.end(JSON.stringify({ error: r.reason }));
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const port = (server.address() as AddressInfo).port;
@@ -250,7 +257,23 @@ export async function runE2E(opts: { root: string; port: number; log?: boolean }
       if (m && r.stealthAddress === stealth) {
         recovered = true;
         recoveredKey = m.stealthPrivateKey;
-        paid.add(r.stealthAddress);
+      }
+    }
+    // Agent B reads the StealthPayment events of its recovered stealth address from the node to
+    // learn the paid asset, amount and requestId. The PIR record does not carry the amount.
+    if (recovered) {
+      const spTopic = bytesToHex(keccak_256(new TextEncoder().encode("StealthPayment(address,address,address,uint256,bytes32)")));
+      const spLogs = await rpc<Log[]>(url, "eth_getLogs", [
+        { address: stack, fromBlock: "0x0", toBlock: "latest", topics: [spTopic, "0x" + stealth.slice(2).padStart(64, "0")] },
+      ]);
+      for (const l of spLogs) {
+        const words = decodeWords(l.data);
+        ledger.observe({
+          stealthAddress: ("0x" + l.topics[1]!.slice(26)) as Hex,
+          asset: ("0x" + l.topics[2]!.slice(26)) as Hex,
+          amount: BigInt("0x" + words[0]!),
+          requestId: ("0x" + words[1]!) as Hex,
+        });
       }
     }
     log("pir recovered", recovered, "records", scan.records.length);
@@ -272,8 +295,14 @@ export async function runE2E(opts: { root: string; port: number; log?: boolean }
     const cls = await rpc<Hex>(url, "eth_call", [{ to: stack, data: encodeCall("isEoaOr7702Delegated(address)", [{ t: "static", v: stealth }]) }, "latest"]);
 
     // 5. Agent A retries with payment proof
-    const second = await httpGet(port, "/v1/inference", { [PROOF_HEADER]: stealth });
-    const replay = await httpGet(port, "/v1/inference", { [PROOF_HEADER]: stealth });
+    const proofHeader = encodePaymentProof({ stealthAddress: stealth, requestId: challenge.requestId });
+    const stealthOnly = await httpGet(port, "/v1/inference", { [PROOF_HEADER]: stealth });
+    const wrongRequest = await httpGet(port, "/v1/inference", {
+      [PROOF_HEADER]: encodePaymentProof({ stealthAddress: stealth, requestId: ("0x" + "43".repeat(32)) as Hex }),
+    });
+    const second = await httpGet(port, "/v1/inference", { [PROOF_HEADER]: proofHeader });
+    const replay = await httpGet(port, "/v1/inference", { [PROOF_HEADER]: proofHeader });
+    const caseReplay = await httpGet(port, "/v1/inference", { [PROOF_HEADER]: proofHeader.toUpperCase().replaceAll("0X", "0x") });
 
     return {
       firstStatus: first.status,
@@ -286,6 +315,9 @@ export async function runE2E(opts: { root: string; port: number; log?: boolean }
       singleServerMasks: pir0.log.reduce((n, e) => n + e.masks.length, 0),
       finalStatus: second.status,
       replayStatus: replay.status,
+      caseReplayStatus: caseReplay.status,
+      stealthOnlyProofStatus: stealthOnly.status,
+      wrongRequestProofStatus: wrongRequest.status,
       treasuryBalance,
       sponsorBalanceBefore: sponsorBefore,
       sponsorBalanceAfter: sponsorAfter,

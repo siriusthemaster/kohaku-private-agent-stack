@@ -30,12 +30,16 @@ contract PrivateAgentStack {
     /// @notice Association-set provider root bound into every innocence statement.
     uint256 public immutable ASP_ROOT;
 
+    /// @notice BN254 scalar field modulus. Every statement word is a canonical element below it.
+    uint256 public constant SNARK_SCALAR_FIELD =
+        21888242871839275222246405745257275088548364400416034343698204186575808495617;
+
     bytes32 private constant SWEEP_TYPEHASH = keccak256(
         "SweepAuthorization(address stealth,address asset,address treasury,address sponsor,uint256 amount,uint256 fee,uint256 maxFee,uint256 nonce,uint256 deadline,bytes32 requestId)"
     );
     bytes32 private constant DOMAIN_TYPEHASH =
         keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
-    bytes32 private constant CONTEXT_DOMAIN = keccak256("PrivateAgentStack.context.v1");
+    bytes32 private constant CONTEXT_DOMAIN = keccak256("PrivateAgentStack.context.v2");
     bytes32 private constant NULLIFIER_DOMAIN = keccak256("PrivateAgentStack.nullifier.v1");
 
     /// @dev Per-account nonce, stored in the delegated stealth account's own storage.
@@ -86,6 +90,8 @@ contract PrivateAgentStack {
     error InnocenceRejected();
     error ZeroRoot();
     error ZeroVerifier();
+    error RootOutOfField();
+    error AmountOutOfField();
 
     struct SweepAuthorization {
         address stealth;
@@ -103,6 +109,7 @@ contract PrivateAgentStack {
     constructor(IInnocenceVerifier verifier, uint256 stateRoot, uint256 aspRoot) {
         if (address(verifier) == address(0)) revert ZeroVerifier();
         if (stateRoot == 0 || aspRoot == 0) revert ZeroRoot();
+        if (stateRoot >= SNARK_SCALAR_FIELD || aspRoot >= SNARK_SCALAR_FIELD) revert RootOutOfField();
         VERIFIER = verifier;
         STATE_ROOT = stateRoot;
         ASP_ROOT = aspRoot;
@@ -191,29 +198,53 @@ contract PrivateAgentStack {
 
     // ---------------------------------------------------------------- statement
 
-    /// @notice Nullifier bound to one stealth account and one payment request.
+    /// @notice Nullifier bound to one stealth account and one payment request, reduced to a
+    ///         canonical BN254 scalar field element so it is usable as a statement word as is.
     function nullifierOf(address stealth, bytes32 requestId) public pure returns (bytes32) {
-        return keccak256(abi.encodePacked(NULLIFIER_DOMAIN, stealth, requestId));
+        return _toField(keccak256(abi.encodePacked(NULLIFIER_DOMAIN, stealth, requestId)));
     }
 
-    /// @notice Context hash binding the sweep destinations and fee.
+    /// @notice Context hash binding the deployment (chain id, implementation and verifier), the
+    ///         sweep destinations and the fee, reduced to a canonical BN254 scalar field element.
+    /// @dev self is the implementation address also under an EIP-7702 delegation, so a statement
+    ///      made for one deployment never matches the statement of another deployment, even when
+    ///      both share a verifier or use verifiers committing to the same statement root.
     function contextHashOf(SweepAuthorization calldata a) public view returns (bytes32) {
-        return keccak256(
-            abi.encode(CONTEXT_DOMAIN, block.chainid, a.stealth, a.asset, a.treasury, a.sponsor, a.fee, a.nonce)
+        return _toField(
+            keccak256(
+                abi.encode(
+                    CONTEXT_DOMAIN,
+                    block.chainid,
+                    self,
+                    address(VERIFIER),
+                    a.stealth,
+                    a.asset,
+                    a.treasury,
+                    a.sponsor,
+                    a.fee,
+                    a.nonce
+                )
+            )
         );
     }
 
-    /// @notice Public statement the innocence proof must prove for this sweep.
+    /// @notice Public statement the innocence proof must prove for this sweep. Every word is a
+    ///         canonical BN254 scalar field element; reverts if the amount is not.
     function statementOf(SweepAuthorization calldata a) external view returns (uint256[5] memory) {
         return _statement(a);
     }
 
     function _statement(SweepAuthorization calldata a) private view returns (uint256[5] memory s) {
+        if (a.amount >= SNARK_SCALAR_FIELD) revert AmountOutOfField();
         s[0] = STATE_ROOT;
         s[1] = ASP_ROOT;
         s[2] = uint256(nullifierOf(a.stealth, a.requestId));
         s[3] = a.amount;
         s[4] = uint256(contextHashOf(a));
+    }
+
+    function _toField(bytes32 h) private pure returns (bytes32) {
+        return bytes32(uint256(h) % SNARK_SCALAR_FIELD);
     }
 
     // ---------------------------------------------------------------- sweep
@@ -260,6 +291,7 @@ contract PrivateAgentStack {
         if (a.fee > a.maxFee) revert FeeAboveCap();
         if (a.amount == 0) revert ZeroAmount();
         if (a.fee > a.amount) revert FeeAboveAmount();
+        if (a.amount >= SNARK_SCALAR_FIELD) revert AmountOutOfField();
         if (a.nonce != sweepNonce) revert BadNonce();
 
         address signer = _recover(_digest(a), signature);

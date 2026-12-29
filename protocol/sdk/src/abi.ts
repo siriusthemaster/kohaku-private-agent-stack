@@ -14,6 +14,7 @@ export function word(v: bigint | number | string): string {
   }
   const n = BigInt(v);
   if (n < 0n) throw new Error("negative");
+  if (n >> 256n !== 0n) throw new Error("word overflow");
   return n.toString(16).padStart(64, "0");
 }
 
@@ -101,3 +102,21 @@ export function keccakHex(hex: string): Hex {
 }
 
 export { concatBytes };
+
+/** Address of the contract created by deployer with the given account nonce (CREATE). */
+export function createAddress(deployer: Hex, nonce: number | bigint): Hex {
+  const n = BigInt(nonce);
+  if (n < 0n || n >= 1n << 64n) throw new Error("nonce out of range");
+  let nonceRlp: Uint8Array;
+  if (n === 0n) nonceRlp = new Uint8Array([0x80]);
+  else if (n < 0x80n) nonceRlp = new Uint8Array([Number(n)]);
+  else {
+    const b = hexToBytes("0x" + (n.toString(16).length % 2 ? "0" : "") + n.toString(16));
+    nonceRlp = concatBytes(new Uint8Array([0x80 + b.length]), b);
+  }
+  const addr = hexToBytes(deployer);
+  if (addr.length !== 20) throw new Error("bad deployer");
+  const payload = concatBytes(new Uint8Array([0x94]), addr, nonceRlp);
+  const rlp = concatBytes(new Uint8Array([0xc0 + payload.length]), payload);
+  return bytesToHex(keccak_256(rlp).slice(12));
+}

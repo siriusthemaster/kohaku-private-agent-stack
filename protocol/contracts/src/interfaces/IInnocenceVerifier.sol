@@ -12,7 +12,9 @@ pragma solidity 0.8.28;
 ///      Implementations MUST:
 ///      - be view (verification must not write state),
 ///      - return false, or revert, for any proof that does not prove the statement,
-///      - never return true for malformed or wrong-length proof bytes.
+///      - never return true for malformed or wrong-length proof bytes,
+///      - return false for any statement word that is not a canonical BN254 scalar field
+///        element (word >= r). PrivateAgentStack only produces canonical words.
 ///      Callers treat both false and a revert as a failed verification.
 interface IInnocenceVerifier {
     function verify(bytes calldata proof, uint256[5] calldata pubSignals) external view returns (bool);
